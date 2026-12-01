@@ -1,0 +1,20 @@
+[package]
+name = "f1ce-grip"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "f1ce_grip"
+crate-type = ["staticlib", "rlib"]
+doctest = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1
+lto = false

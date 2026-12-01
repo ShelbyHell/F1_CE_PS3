@@ -17,6 +17,8 @@ generated_online/
 
 # Build trees, including the shader cache in build-win/
 build*/
+/tools/ps3elf-rs/target/
+/runtime/grip-rs/target/
 pgo/raw/
 third_party/
 __pycache__/

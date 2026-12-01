@@ -12,6 +12,10 @@ executable reads your own `PS3_GAME` folder at runtime.
 | Path | Content |
 |------|---------|
 | `tools/ps3elf.py` | ELF loader: segments, OPD, imports (NIDs resolved via `nid_names.txt`) |
+| `tools/ps3elf-rs/` | Rust ELF reader and function discovery with synthetic tests; optional recompiler analysis backend |
+| `tools/compare_ps3elf.py` | Compare Rust ELF metadata and optional function discovery against Python (synthetic fixtures and optional local ELFs) |
+| `tools/rust_analysis.py` | Validated JSON adapter from the Rust analyzer to the recompiler's existing ELF/import objects |
+| `tools/compare_recomp.py` | Generate C++ with Python/Rust analysis in temporary directories and compare every output byte |
 | `tools/ppc.py` | PowerPC/AltiVec decoder |
 | `tools/functions.py` | function discovery (OPD + call targets + import stubs) |
 | `tools/recomp.py` | PPU → C++ translator, jump-table resolver, output in `generated/` |
@@ -22,6 +26,7 @@ executable reads your own `PS3_GAME` folder at runtime.
 | `runtime/self_decrypt.cpp` | decrypts the disc's `USRDIR/EBOOT.BIN` (retail SELF) in memory and checks it is the 01.00 executable; also used by the launchers |
 | `runtime/lv2.cpp`, `fs.cpp` | LV2 syscalls (threads, sync, events, timers, memory, tty, file system) |
 | `runtime/hle_*.cpp` | HLE for the 9 imported libraries (sysPrxForUser, sys_io, sys_fs, cellSysutil, cellAudio, cellGcmSys, cellSpurs, cellUsbd, cellSysmodule) |
+| `runtime/grip-rs/`, `runtime/grip_ffi.h` | Optional stateless Rust grip formulas and C ABI (`F1CE_RUST_GRIP=OFF` by default) |
 | `runtime/spu.cpp` | SPU execution: block cache + dispatcher, MFC DMA (incl. lists with stall-and-notify), atomics, events, interrupts |
 | `runtime/spu_ops.h` | SPU instruction semantics (one template handler per instruction), shared by the interpreter and the translated code |
 | `tools/spu_aot.py` | ahead-of-time SPU translation: recorded blocks → C++ in `generated/spu/` (single blocks + linked clusters) |
@@ -77,6 +82,50 @@ runtime's own writer). `F1CE_PGO_SKIP` lists generated files left uninstrumented
 compile with instrumentation. A stale profile still works (changed functions just lose it), but retrain after large
 changes to recomp.py or the runtime. `build-pgo` has no shader cache of its own: copy `build-win/shader_cache` next
 to it or set `F1CE_CACHE_DIR`.
+
+### Rust migration
+
+The Rust ELF reader and function discovery in [`tools/ps3elf-rs/`](tools/ps3elf-rs/README.md)
+can be selected as the recompiler's analysis backend. The default is still Python; instruction
+translation, jump-table analysis and the CMake game build remain unchanged. Tests use synthetic
+files and do not require game data:
+
+```sh
+cargo test --manifest-path tools/ps3elf-rs/Cargo.toml --locked
+python -m unittest discover -s tools/tests -v
+```
+
+The crate's README describes JSON inspection and exact comparison with `tools/ps3elf.py` and
+`tools/functions.py`, including optional checks against a locally supplied `input/EBOOT.elf`.
+Use `--discover` on the Rust CLI or comparison script to include function discovery; the default
+metadata-only JSON is unchanged.
+
+After building the Rust analyzer, select it explicitly (use `.exe` on Windows):
+
+```sh
+python tools/recomp.py --backend rust --rust-bin tools/ps3elf-rs/target/debug/ps3elf
+python tools/recomp.py online --backend rust --rust-bin tools/ps3elf-rs/target/debug/ps3elf
+python tools/compare_recomp.py --rust-bin tools/ps3elf-rs/target/debug/ps3elf
+```
+
+`--rust-bin` is required for Rust; no implicit Cargo build or Python fallback occurs. The comparison
+command regenerates both variants only in temporary directories and checks all C++/header/report
+bytes, leaving `generated/` and `generated_online/` alone. `--input` and `--output-dir` on the
+recompiler allow isolated inputs/outputs; the `online` argument, not the output directory name,
+selects multiplayer hooks and the generated image flag.
+
+### Optional Rust grip runtime
+
+`-DF1CE_RUST_GRIP=ON` links the four stateless modern/W11, compound and thermal-grip
+functions from [`runtime/grip-rs/`](runtime/grip-rs/README.md) into the game through a C ABI.
+The default is **OFF**: existing C++ formulas and the normal build's lack of a Rust requirement
+are preserved. Handling presets and tuning constants are unchanged.
+
+Use a separate build directory with the normal platform toolchain arguments, then build
+`f1ce`, `check_tuning` and `check_grip_parity`. Run `ctest --test-dir <build> --output-on-failure`
+for the existing tuning checks and C++/Rust numerical comparison. If needed, select an installed
+toolchain with `"-DF1CE_RUST_TOOLCHAIN=<toolchain>"`; CMake never changes Rust's global default.
+The crate README documents the build, ABI, fixed float tolerance and validation limits.
 
 ### Launchers
 

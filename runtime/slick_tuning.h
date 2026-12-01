@@ -8,6 +8,10 @@
 #include <cstring>
 #include <string_view>
 
+#ifdef F1CE_RUST_GRIP
+#include "grip_ffi.h"
+#endif
+
 namespace slick {
 
 // ============================================================================
@@ -85,19 +89,29 @@ struct AxleGrip {
 };
 
 inline AxleGrip modern_grip(float kmh) {
+#ifdef F1CE_RUST_GRIP
+    const auto result = f1ce_grip_modern(kmh);
+    return {result.front, result.rear};
+#else
     const float speed = std::clamp(kmh, 0.0f, 240.0f);
     const float aero = 0.06f * speed * speed / (240.0f * 240.0f);
     const float balance = smoothstep((speed - 20.0f) / 180.0f);
     const float base = 1.10f + aero;
     return {base * (1.0f + 0.015f * (1.0f - balance)), base * (1.0f + 0.015f * balance)};
+#endif
 }
 
 inline AxleGrip w11_grip(float kmh) {
+#ifdef F1CE_RUST_GRIP
+    const auto result = f1ce_grip_w11(kmh);
+    return {result.front, result.rear};
+#else
     const float speed = std::clamp(kmh, 0.0f, 280.0f);
     const float aero = 0.12f * speed * speed / (240.0f * 240.0f);
     const float balance = smoothstep((speed - 65.0f) / 150.0f);
     const float base = 1.07f + aero;
     return {base * (1.0f + 0.012f * (1.0f - balance)), base * (1.0f + 0.020f * balance)};
+#endif
 }
 
 inline float drive_boost_ceiling(Preset preset, float speed_kmh, float throttle) {
@@ -132,6 +146,11 @@ struct DriveResponse {
 // ============================================================================
 enum class Compound { baseline, soft, hard };
 
+#ifdef F1CE_RUST_GRIP
+static_assert(static_cast<uint32_t>(Compound::baseline) == 0 &&
+              static_cast<uint32_t>(Compound::soft) == 1 && static_cast<uint32_t>(Compound::hard) == 2);
+#endif
+
 inline Compound selected_compound() {
     static const Compound value = [] {
         const char* name = std::getenv("F1CE_TYRE_COMPOUND");
@@ -148,11 +167,15 @@ inline float wear_multiplier(Compound compound) {
 }
 
 inline float compound_grip(Compound compound, float wear) {
+#ifdef F1CE_RUST_GRIP
+    return f1ce_grip_compound(static_cast<uint32_t>(compound), wear);
+#else
     // Wear is the observed internal per-wheel value, not a percentage.
     const float used = wear > 0.0f ? std::min(wear / 0.65f, 1.0f) : 0.0f;
     if (compound == Compound::soft) return 1.04f - 0.12f * used;
     if (compound == Compound::hard) return 0.98f - 0.015f * used;
     return 1.0f;
+#endif
 }
 
 inline bool dry_wear_state(unsigned tyre_flags, unsigned wear_mode) {
@@ -182,6 +205,9 @@ inline constexpr ThermalWindow compound_thermal_window(Compound c) {
 }
 
 inline float thermal_grip_factor(Compound c, float temp) {
+#ifdef F1CE_RUST_GRIP
+    return f1ce_grip_thermal(static_cast<uint32_t>(c), temp);
+#else
     const auto win = compound_thermal_window(c);
     if (temp >= win.opt_min && temp <= win.opt_max) {
         return 1.0f;
@@ -195,6 +221,7 @@ inline float thermal_grip_factor(Compound c, float temp) {
     const float hot_range = 35.0f;
     const float ratio = std::clamp((temp - win.opt_max) / hot_range, 0.0f, 2.0f);
     return std::max(1.0f - 0.18f * ratio * ratio, 0.70f);
+#endif
 }
 
 inline float thermal_wear_factor(Compound c, float temp) {

@@ -1,5 +1,6 @@
 """Static recompiler: translates every PPU function of EBOOT.elf into C++.
 `python tools/recomp.py online` translates ONLINE.elf (the multiplayer executable) into ../generated_online instead.
+`--backend rust --rust-bin <ps3elf>` selects the optional Rust ELF/discovery analyzer.
 
 Output (in ../generated):
   ppu_funcs.h          declarations of every translated function
@@ -8,6 +9,7 @@ Output (in ../generated):
   ppu_imports.cpp      import stub table (library, name, nid)
   recomp_report.txt    statistics, unresolved jump tables, unsupported instructions
 """
+import argparse
 import bisect
 import collections
 import struct
@@ -578,11 +580,16 @@ class FuncGen:
 
 
 class Recompiler:
-    def __init__(self, elf):
+    def __init__(self, elf, *, discovery=None, output_dir=None, online=None):
         self.elf = elf
+        self.output_dir = Path(output_dir) if output_dir is not None else OUT
+        self.online = self.output_dir.name == "generated_online" if online is None else online
         self.report = {"unsupported": collections.Counter(), "unresolved bctr": [], "bad call target": [],
                        "bad jump target": [], "split": 0}
-        funcs, self.stubs = discover(elf)
+        funcs, self.stubs = discover(elf) if discovery is None else discovery
+        unmatched = [address for address, imp in self.stubs.items() if imp is None]
+        if unmatched:
+            raise ValueError(f"unmatched import stubs: {', '.join(hex(address) for address in unmatched[:8])}")
         self.starts = {s for s, _, _ in funcs}
         self.code_ranges = [(elf.section(i)[0], elf.section(i)[0] + elf.section(i)[2]) for i in CODE_SECTIONS]
         self.jump_tables = {}
@@ -737,11 +744,12 @@ class Recompiler:
 
     # ---------------------------------------------------------- output
     def run(self):
-        OUT.mkdir(exist_ok=True)
-        stale = {p.name for p in OUT.glob("ppu_*.cpp")}
+        out = self.output_dir
+        out.mkdir(parents=True, exist_ok=True)
+        stale = {p.name for p in out.glob("ppu_*.cpp")}
         def write(name, text):   # unchanged files keep their time stamp (no rebuild)
             stale.discard(name)
-            p = OUT / name
+            p = out / name
             if not p.exists() or p.read_text() != text:
                 p.write_text(text)
         names = []
@@ -784,7 +792,7 @@ class Recompiler:
             stub_src.append(f'\t{{ "{imp.library}", "{imp.name}", 0x{imp.nid:08X}u, 0x{imp.stub_slot:X}u }},')
         stub_src.append("};")
         stub_src.append(f"const u32 g_import_count = {len(self.elf.imports)};")
-        stub_src.append(f"const bool g_online_image = {'true' if OUT.name == 'generated_online' else 'false'};")
+        stub_src.append(f"const bool g_online_image = {'true' if self.online else 'false'};")
         write("ppu_imports.cpp", "\n".join(stub_src) + "\n")
 
         table = ['#include "ppu_funcs.h"', "", "const FuncEntry g_func_table[] = {"]
@@ -794,7 +802,7 @@ class Recompiler:
         table.append(f"const u32 g_func_count = {len(names) + len(stub_names)};")
         write("ppu_table.cpp", "\n".join(table) + "\n")
         for name in stale:
-            (OUT / name).unlink()
+            (out / name).unlink()
 
         rep = [f"functions: {len(self.bounds)} (+{len(stub_names)} import stubs), split starts added: {self.report['split']}",
                f"jump tables resolved: {len(self.jump_tables)}",
@@ -802,17 +810,43 @@ class Recompiler:
                f"bad call targets: {len(self.report['bad call target'])}, bad jump targets: {len(self.report['bad jump target'])}",
                f"unsupported instructions: {dict(self.report['unsupported'])}",
                "", "unresolved bctr sites:"] + self.report["unresolved bctr"][:200]
-        (OUT / "recomp_report.txt").write_text("\n".join(rep) + "\n")
+        (out / "recomp_report.txt").write_text("\n".join(rep) + "\n")
         print("\n".join(rep[:5]))
         print(f"wrote {n} chunk files")
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["online"]:
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", nargs="?", choices=("offline", "online"), default="offline")
+    parser.add_argument("--backend", choices=("python", "rust"), default="python", help="ELF/discovery backend (default: python)")
+    parser.add_argument("--rust-bin", type=Path, help="built ps3elf executable; required for --backend rust")
+    parser.add_argument("--input", type=Path, help="override the image's local decrypted ELF path")
+    parser.add_argument("--output-dir", type=Path, help="override generated/ or generated_online/ (for isolated comparisons)")
+    args = parser.parse_args(argv)
+    if args.backend == "rust" and args.rust_bin is None:
+        parser.error("--backend rust requires --rust-bin <path to ps3elf>")
+    if args.backend == "python" and args.rust_bin is not None:
+        parser.error("--rust-bin requires --backend rust")
+    online = args.image == "online"
+    input_path = args.input or ROOT / "input" / ("ONLINE.elf" if online else "EBOOT.elf")
+    output_dir = args.output_dir or ROOT / ("generated_online" if online else "generated")
+    global HOOKS, PROBES, SPIN_LOOPS
+    if online:
         # ONLINE.BIN, the multiplayer executable the game exitspawns into (built as f1ce_online): another build
         # of the engine, so none of EBOOT's hook, probe or spin-loop addresses apply to it
-        OUT = ROOT / "generated_online"
         HOOKS, PROBES, SPIN_LOOPS = {}, {}, set()
-        Recompiler(ps3elf.load(ROOT / "input" / "ONLINE.elf")).run()
-    else:
-        Recompiler(ps3elf.load(ROOT / "input" / "EBOOT.elf")).run()
+    try:
+        if args.backend == "rust":
+            from rust_analysis import load as load_rust_analysis
+            analysis = load_rust_analysis(input_path, args.rust_bin)
+            rc = Recompiler(analysis.elf, discovery=(analysis.functions, analysis.stubs),
+                            output_dir=output_dir, online=online)
+        else:
+            rc = Recompiler(ps3elf.load(input_path), output_dir=output_dir, online=online)
+        rc.run()
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"recomp: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

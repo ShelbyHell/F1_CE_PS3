@@ -11,6 +11,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(F1CE_HOST SDL CACHE STRING "Host backend: SDL (window/audio/input) or NULL (headless)")
+option(F1CE_RUST_GRIP "Use Rust for four stateless grip functions (C++ remains the default)" OFF)
 option(F1CE_TRACE_PC "Track the guest PC of memory accesses and F1CE_WATCH_LINE stores (debugging, slower)" OFF)
 if(F1CE_TRACE_PC)
   add_compile_definitions(F1CE_TRACE_PC)
@@ -120,6 +121,10 @@ endif()
 # Spelled out as features because zig's driver does not accept -march=x86-64-v3.
 set(ARCH_FLAGS -msse4.2 -mpopcnt -mavx -mavx2 -mfma -mbmi -mbmi2 -mlzcnt -mmovbe -mf16c -fno-math-errno -ffp-contract=fast -fomit-frame-pointer -ffunction-sections -fdata-sections)
 
+if(F1CE_RUST_GRIP)
+  include(cmake/rust-grip.cmake)
+endif()
+
 add_library(ppu_generated OBJECT ${GENERATED_SOURCES})
 # files whose giant functions (up to ~14k lines) take hours to compile instrumented: trained without a profile
 set(F1CE_PGO_SKIP ppu_030 ppu_035 ppu_045 CACHE STRING "Generated files built without PGO instrumentation")
@@ -154,6 +159,10 @@ target_compile_options(spu_aot PRIVATE ${ARCH_FLAGS} -O3 -fno-strict-aliasing -f
 add_library(f1ce_runtime OBJECT ${RUNTIME_SOURCES})
 target_include_directories(f1ce_runtime PRIVATE runtime generated)
 target_compile_options(f1ce_runtime PRIVATE ${ARCH_FLAGS} -O3 -fno-strict-aliasing -fwrapv)
+if(F1CE_RUST_GRIP)
+  target_compile_definitions(f1ce_runtime PRIVATE F1CE_RUST_GRIP=1)
+  target_link_libraries(f1ce_runtime PRIVATE f1ce_rust_grip)
+endif()
 if(F1CE_PGO STREQUAL "USE")   # a new profile recompiles the game's own sources
   set_property(SOURCE ${RUNTIME_SOURCES} ${GENERATED_SOURCES} ${SPU_AOT_SOURCES} APPEND PROPERTY OBJECT_DEPENDS
     ${F1CE_PGO_PROFILE})
@@ -174,6 +183,9 @@ endif()
 
 function(f1ce_game target generated)
   add_executable(${target} $<TARGET_OBJECTS:f1ce_runtime> $<TARGET_OBJECTS:${generated}> $<TARGET_OBJECTS:spu_aot>)
+  if(F1CE_RUST_GRIP)
+    target_link_libraries(${target} PRIVATE f1ce_rust_grip)
+  endif()
   if(F1CE_HOST STREQUAL "SDL")
     target_link_libraries(${target} PRIVATE SDL3::SDL3-static glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits)
     if(WIN32)
@@ -256,7 +268,27 @@ endif()
 add_executable(check_tuning handling/tools/check_tuning.cpp)
 set_target_properties(check_tuning PROPERTIES COMPILE_OPTIONS "" LINK_OPTIONS "")
 target_include_directories(check_tuning PRIVATE runtime)
+if(F1CE_RUST_GRIP)
+  target_compile_definitions(check_tuning PRIVATE F1CE_RUST_GRIP=1)
+  target_link_libraries(check_tuning PRIVATE f1ce_rust_grip)
+  # Do not define F1CE_RUST_GRIP here: the original inline C++ formulas are the
+  # reference, called beside the Rust C ABI functions in the same executable.
+  add_executable(check_grip_parity handling/tools/check_grip_parity.cpp)
+  set_target_properties(check_grip_parity PROPERTIES COMPILE_OPTIONS "" LINK_OPTIONS "")
+  target_compile_options(check_grip_parity PRIVATE ${ARCH_FLAGS} -O3)
+  target_include_directories(check_grip_parity PRIVATE runtime)
+  target_link_libraries(check_grip_parity PRIVATE f1ce_rust_grip)
+  if(WIN32)
+    target_link_options(check_grip_parity PRIVATE -static)
+  endif()
+endif()
 if(WIN32)
   target_link_options(check_tuning PRIVATE -static)
+endif()
+
+enable_testing()
+add_test(NAME tuning COMMAND check_tuning)
+if(F1CE_RUST_GRIP)
+  add_test(NAME grip_parity COMMAND check_grip_parity)
 endif()
 

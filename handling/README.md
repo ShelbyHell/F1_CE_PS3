@@ -151,3 +151,12 @@ Dry Silverstone runs confirmed activation of the grip, wear, and drive changes i
 A dry Silverstone Quick Race after the career eligibility fix confirmed W11 grip, wear ×1.25, and progressive drive assistance. Telemetry marked the dry career mode (`0x3019`, wear mode 1) eligible, while mode 3 remained ineligible.
 
 `handling/tools/check_tuning.cpp` is a standalone C++20 check of the steering curve, boost ramp, wake physics, and compound curves. It is built as part of the project test targets (`check_tuning`). Run it to verify the tuning math without starting the game.
+
+### Optional Rust grip implementation
+
+The CMake option `F1CE_RUST_GRIP` defaults to OFF. Enabling it replaces only four
+stateless grip formulas with the Rust implementation; presets, constants and the
+rest of the physics are unchanged. `check_tuning` then tests the real Rust-backed
+wrappers, and `check_grip_parity` compares Rust against the original C++ formulas
+with a fixed 1e-6 absolute float tolerance. See
+[`runtime/grip-rs/README.md`](../runtime/grip-rs/README.md) for build and test commands.
